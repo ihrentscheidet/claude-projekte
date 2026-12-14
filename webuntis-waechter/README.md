@@ -21,7 +21,7 @@ Einzutragen unter **Settings → Secrets and variables → Actions**:
 | `UNTIS_PASSWORD` | WebUntis-Passwort |
 | `NTFY_TOPIC` | ntfy-Topic, das in der ntfy-App abonniert ist |
 
-Optional statt ntfy: `TELEGRAM_BOT_TOKEN` und `TELEGRAM_CHAT_ID`.
+Optional statt ntfy: `TELEGRAM_BOT_TOKEN` (Bot über @BotFather anlegen und dem Bot einmal `/start` schreiben). Die Chat-ID findet das Skript selbst und speichert sie. Alternativ `TELEGRAM_CHAT_ID` setzen.
 
 ## Testen
 

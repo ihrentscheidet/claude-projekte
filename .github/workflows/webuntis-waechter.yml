@@ -56,7 +56,7 @@ jobs:
         run: python untis_notifier.py ${{ inputs.test && '--test' || '' }}
 
       - name: Neuen Stand speichern
-        if: success() && !inputs.test
+        if: success()
         uses: actions/cache/save@v4
         with:
           path: webuntis-waechter/state

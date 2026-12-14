@@ -161,30 +161,68 @@ def collect(lessons: list[dict]) -> dict[str, dict]:
 # --------------------------------------------------------------------------
 # Benachrichtigen
 # --------------------------------------------------------------------------
+TELEGRAM_CHAT_FILE = STATE_FILE.parent / "telegram_chat.json"
+
+
+def telegram_chat_id(token: str) -> str | None:
+    """Chat-ID aus Secret, gespeichertem Stand oder der letzten Nachricht an den Bot."""
+    chat_id = env("TELEGRAM_CHAT_ID", required=False)
+    if chat_id:
+        return chat_id
+    if TELEGRAM_CHAT_FILE.exists():
+        return json.loads(TELEGRAM_CHAT_FILE.read_text(encoding="utf-8"))["chat_id"]
+    resp = requests.get(f"https://api.telegram.org/bot{token}/getUpdates", timeout=30)
+    resp.raise_for_status()
+    for update in reversed(resp.json().get("result", [])):
+        msg = update.get("message") or update.get("edited_message")
+        if msg and msg.get("chat", {}).get("type") == "private":
+            chat_id = str(msg["chat"]["id"])
+            TELEGRAM_CHAT_FILE.parent.mkdir(parents=True, exist_ok=True)
+            TELEGRAM_CHAT_FILE.write_text(json.dumps({"chat_id": chat_id}), encoding="utf-8")
+            print("Telegram-Chat gefunden und gespeichert.")
+            return chat_id
+    print("Telegram: Noch keine Nachricht an den Bot gefunden. Schreib dem Bot /start.")
+    return None
+
+
 def notify(title: str, message: str) -> None:
     sent = False
+    errors = []
+
     topic = env("NTFY_TOPIC", required=False)
     if topic:
         server = env("NTFY_SERVER", required=False) or "https://ntfy.sh"
-        requests.post(
-            server.rstrip("/"),
-            json={"topic": topic, "title": title, "message": message, "tags": ["school"]},
-            timeout=30,
-        ).raise_for_status()
-        sent = True
+        try:
+            requests.post(
+                server.rstrip("/"),
+                json={"topic": topic, "title": title, "message": message, "tags": ["school"]},
+                timeout=30,
+            ).raise_for_status()
+            sent = True
+        except requests.RequestException as e:
+            errors.append(f"ntfy: {e}")
 
     token = env("TELEGRAM_BOT_TOKEN", required=False)
-    chat_id = env("TELEGRAM_CHAT_ID", required=False)
-    if token and chat_id:
-        requests.post(
-            f"https://api.telegram.org/bot{token}/sendMessage",
-            json={"chat_id": chat_id, "text": f"{title}\n\n{message}"},
-            timeout=30,
-        ).raise_for_status()
-        sent = True
+    if token:
+        try:
+            chat_id = telegram_chat_id(token)
+            if chat_id:
+                requests.post(
+                    f"https://api.telegram.org/bot{token}/sendMessage",
+                    json={"chat_id": chat_id, "text": f"{title}\n\n{message}"},
+                    timeout=30,
+                ).raise_for_status()
+                sent = True
+        except requests.RequestException:
+            # Die Fehlermeldung enthält die URL mit dem Token, deshalb nicht ausgeben.
+            errors.append("Telegram: Senden fehlgeschlagen (Token prüfen).")
 
+    for e in errors:
+        print(e)
     if not sent:
-        print("Kein Benachrichtigungsweg eingerichtet (NTFY_TOPIC oder TELEGRAM_*).")
+        if errors:
+            raise RuntimeError("Keine Nachricht konnte gesendet werden.")
+        print("Kein Benachrichtigungsweg eingerichtet (NTFY_TOPIC oder TELEGRAM_BOT_TOKEN).")
     elif os.environ.get("SHOW_MESSAGES") == "1":
         print(f"--- {title}\n{message}\n")
     else:
