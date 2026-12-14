@@ -2,14 +2,15 @@ name: WebUntis-Wächter
 
 on:
   schedule:
-    # Zeiten in UTC. Mo–Fr alle 15 Minuten von ca. 5/6 bis 20/21 Uhr deutscher Zeit,
+    # Zeiten in UTC, bewusst nicht zur vollen Stunde (dann lässt GitHub Läufe oft ausfallen).
+    # Mo–Fr alle 15 Minuten von ca. 5/6 bis 20/21 Uhr deutscher Zeit,
     # sonntags stündlich am Nachmittag/Abend (für Änderungen am Montag).
-    - cron: "*/15 4-19 * * 1-5"
-    - cron: "0 14-20 * * 0"
+    - cron: "7,22,37,52 4-19 * * 1-5"
+    - cron: "7 14-20 * * 0"
     # Stundenplan-Bild: So–Do um 18 Uhr (Winterzeit) bzw. 19 Uhr (Sommerzeit).
-    - cron: "0 17 * * 0-4"
+    - cron: "11 17 * * 0-4"
     # Ausfall-Statistik: freitags um 15 bzw. 16 Uhr.
-    - cron: "0 14 * * 5"
+    - cron: "13 14 * * 5"
   workflow_dispatch:
     inputs:
       aktion:
@@ -24,7 +25,6 @@ on:
 
 permissions:
   contents: read
-  actions: write # für den Keepalive unten
 
 concurrency:
   group: webuntis-waechter
@@ -60,8 +60,8 @@ jobs:
           AKTION: ${{ inputs.aktion }}
         run: |
           case "$SCHEDULE" in
-            "0 17 * * 0-4") arg="--plan" ;;
-            "0 14 * * 5") arg="--stats" ;;
+            "11 17 * * 0-4") arg="--plan" ;;
+            "13 14 * * 5") arg="--stats" ;;
             *)
               case "$AKTION" in
                 test) arg="--test" ;;
@@ -90,11 +90,3 @@ jobs:
         with:
           path: webuntis-waechter/state
           key: untis-state-${{ github.run_id }}
-
-      # Öffentliche Repos schalten geplante Workflows nach 60 Tagen ohne Aktivität ab.
-      # Erneutes Aktivieren setzt diese Frist zurück.
-      - name: Keepalive
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/webuntis-waechter.yml/enable" || true
