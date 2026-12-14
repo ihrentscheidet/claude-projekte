@@ -1,0 +1,71 @@
+name: WebUntis-Wächter
+
+on:
+  schedule:
+    # Zeiten in UTC. Mo–Fr alle 15 Minuten von ca. 5/6 bis 20/21 Uhr deutscher Zeit,
+    # sonntags stündlich am Nachmittag/Abend (für Änderungen am Montag).
+    - cron: "*/15 4-19 * * 1-5"
+    - cron: "0 14-20 * * 0"
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Nur Testnachricht schicken"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write # für den Keepalive unten
+
+concurrency:
+  group: webuntis-waechter
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: webuntis-waechter
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install requests
+
+      - name: Letzten Stand laden
+        uses: actions/cache/restore@v4
+        with:
+          path: webuntis-waechter/state
+          key: untis-state-${{ github.run_id }}
+          restore-keys: untis-state-
+
+      - name: Stundenplan prüfen
+        env:
+          UNTIS_SERVER: ${{ secrets.UNTIS_SERVER }}
+          UNTIS_SCHOOL: ${{ secrets.UNTIS_SCHOOL }}
+          UNTIS_USER: ${{ secrets.UNTIS_USER }}
+          UNTIS_PASSWORD: ${{ secrets.UNTIS_PASSWORD }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python untis_notifier.py ${{ inputs.test && '--test' || '' }}
+
+      - name: Neuen Stand speichern
+        if: success() && !inputs.test
+        uses: actions/cache/save@v4
+        with:
+          path: webuntis-waechter/state
+          key: untis-state-${{ github.run_id }}
+
+      # Öffentliche Repos schalten geplante Workflows nach 60 Tagen ohne Aktivität ab.
+      # Erneutes Aktivieren setzt diese Frist zurück.
+      - name: Keepalive
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/webuntis-waechter.yml/enable" || true

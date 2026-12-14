@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""WebUntis-Benachrichtiger.
+
+Lädt den Stundenplan der nächsten Tage über die WebUntis-JSON-RPC-API,
+vergleicht ihn mit dem letzten Stand und schickt eine Push-Nachricht
+(ntfy und/oder Telegram), wenn eine Stunde ausfällt oder sich ändert.
+
+Konfiguration über Umgebungsvariablen (siehe README.md).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import requests
+
+TZ = ZoneInfo("Europe/Berlin")
+STATE_FILE = Path(os.environ.get("STATE_FILE", "state/state.json"))
+DAYS_AHEAD = int(os.environ.get("DAYS_AHEAD", "7"))
+WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+
+
+def env(name: str, required: bool = True) -> str:
+    value = os.environ.get(name, "").strip()
+    if required and not value:
+        sys.exit(f"Fehler: Umgebungsvariable {name} fehlt.")
+    return value
+
+
+# --------------------------------------------------------------------------
+# WebUntis
+# --------------------------------------------------------------------------
+class Untis:
+    def __init__(self, server: str, school: str):
+        server = server.replace("https://", "").replace("http://", "").strip("/")
+        self.url = f"https://{server}/WebUntis/jsonrpc.do"
+        self.school = school
+        self.http = requests.Session()
+        self.http.headers["User-Agent"] = "untis-notifier"
+        self.login_info: dict = {}
+
+    def call(self, method: str, params: dict | list | None = None):
+        resp = self.http.post(
+            self.url,
+            params={"school": self.school},
+            json={"id": "1", "method": method, "params": params or {}, "jsonrpc": "2.0"},
+            timeout=30,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if "error" in data:
+            err = data["error"]
+            raise RuntimeError(f"WebUntis-Fehler {err.get('code')}: {err.get('message')}")
+        return data["result"]
+
+    def login(self, user: str, password: str) -> None:
+        self.login_info = self.call(
+            "authenticate", {"user": user, "password": password, "client": "untis-notifier"}
+        )
+
+    def logout(self) -> None:
+        try:
+            self.call("logout")
+        except Exception:
+            pass
+
+    def timetable(self, start: date, end: date) -> list[dict]:
+        options = {
+            "startDate": int(start.strftime("%Y%m%d")),
+            "endDate": int(end.strftime("%Y%m%d")),
+            "showSubstText": True,
+            "showInfo": True,
+            "showLsText": True,
+            "subjectFields": ["id", "name", "longname"],
+            "teacherFields": ["id", "name"],
+            "roomFields": ["id", "name"],
+            "klasseFields": ["id", "name"],
+        }
+        # Erst den eigenen Plan versuchen, sonst den Plan der Klasse.
+        elements = []
+        if self.login_info.get("personId"):
+            elements.append((self.login_info["personId"], self.login_info.get("personType", 5)))
+        if self.login_info.get("klasseId"):
+            elements.append((self.login_info["klasseId"], 1))
+        last_error = None
+        for element_id, element_type in elements:
+            try:
+                opts = dict(options, element={"id": element_id, "type": element_type})
+                return self.call("getTimetable", {"options": opts})
+            except RuntimeError as e:
+                last_error = e
+        raise RuntimeError(f"Stundenplan nicht abrufbar: {last_error}")
+
+
+# --------------------------------------------------------------------------
+# Änderungen erkennen
+# --------------------------------------------------------------------------
+def names(items: list[dict], key: str = "name") -> str:
+    return ", ".join(i.get(key) or i.get("name") or "?" for i in items if i)
+
+
+def changes_in(items: list[dict]) -> list[str]:
+    """Liefert 'alt -> neu' für ersetzte Lehrer oder Räume."""
+    out = []
+    for i in items:
+        if i.get("orgid") or i.get("orgname"):
+            out.append(f"{i.get('orgname', '?')} → {i.get('name', '?')}")
+    return out
+
+
+def describe(lesson: dict) -> tuple[str, str] | None:
+    """Gibt (Art, Beschreibung) zurück, wenn die Stunde besonders ist, sonst None."""
+    code = lesson.get("code", "")
+    subst = (lesson.get("substText") or "").strip()
+    teacher_changes = changes_in(lesson.get("te", []))
+    room_changes = changes_in(lesson.get("ro", []))
+
+    if code == "cancelled":
+        kind = "Entfall"
+    elif code == "irregular" or teacher_changes or room_changes:
+        kind = "Vertretung" if teacher_changes or code == "irregular" else "Raumänderung"
+    elif subst:
+        kind = "Info"
+    else:
+        return None
+
+    d = datetime.strptime(str(lesson["date"]), "%Y%m%d")
+    start = f"{lesson['startTime']:04d}"
+    end = f"{lesson['endTime']:04d}"
+    subject = names(lesson.get("su", []), "longname") or lesson.get("lstext") or "Stunde"
+
+    lines = [
+        f"{WEEKDAYS[d.weekday()]} {d:%d.%m.} {start[:2]}:{start[2:]}–{end[:2]}:{end[2:]}: {subject}"
+    ]
+    if teacher_changes:
+        lines.append("Lehrer: " + "; ".join(teacher_changes))
+    if room_changes:
+        lines.append("Raum: " + "; ".join(room_changes))
+    if subst:
+        lines.append(subst)
+    return kind, "\n".join(lines)
+
+
+def collect(lessons: list[dict]) -> dict[str, dict]:
+    result = {}
+    for lesson in lessons:
+        info = describe(lesson)
+        if not info:
+            continue
+        kind, text = info
+        key = f"{lesson['date']}-{lesson['startTime']}-{lesson.get('id')}"
+        result[key] = {"kind": kind, "text": text, "date": lesson["date"]}
+    return result
+
+
+# --------------------------------------------------------------------------
+# Benachrichtigen
+# --------------------------------------------------------------------------
+def notify(title: str, message: str) -> None:
+    sent = False
+    topic = env("NTFY_TOPIC", required=False)
+    if topic:
+        server = env("NTFY_SERVER", required=False) or "https://ntfy.sh"
+        requests.post(
+            server.rstrip("/"),
+            json={"topic": topic, "title": title, "message": message, "tags": ["school"]},
+            timeout=30,
+        ).raise_for_status()
+        sent = True
+
+    token = env("TELEGRAM_BOT_TOKEN", required=False)
+    chat_id = env("TELEGRAM_CHAT_ID", required=False)
+    if token and chat_id:
+        requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            json={"chat_id": chat_id, "text": f"{title}\n\n{message}"},
+            timeout=30,
+        ).raise_for_status()
+        sent = True
+
+    if not sent:
+        print("Kein Benachrichtigungsweg eingerichtet (NTFY_TOPIC oder TELEGRAM_*).")
+    elif os.environ.get("SHOW_MESSAGES") == "1":
+        print(f"--- {title}\n{message}\n")
+    else:
+        # Logs können öffentlich sein: keinen Stundenplan-Inhalt ausgeben.
+        print("Nachricht gesendet.")
+
+
+# --------------------------------------------------------------------------
+# Hauptprogramm
+# --------------------------------------------------------------------------
+def main() -> None:
+    if "--test" in sys.argv:
+        notify("WebUntis-Test", "Wenn du das liest, kommen die Nachrichten an. 🎉")
+        return
+
+    untis = Untis(env("UNTIS_SERVER"), env("UNTIS_SCHOOL"))
+    untis.login(env("UNTIS_USER"), env("UNTIS_PASSWORD"))
+    try:
+        today = datetime.now(TZ).date()
+        lessons = untis.timetable(today, today + timedelta(days=DAYS_AHEAD))
+    finally:
+        untis.logout()
+
+    current = collect(lessons)
+    first_run = not STATE_FILE.exists()
+    old = {} if first_run else json.loads(STATE_FILE.read_text(encoding="utf-8"))
+
+    new_items = [v for k, v in current.items() if old.get(k, {}).get("text") != v["text"]]
+    # Änderungen, die wieder zurückgenommen wurden (nur für heute und später).
+    today_int = int(today.strftime("%Y%m%d"))
+    reverted = [v for k, v in old.items() if k not in current and v["date"] >= today_int]
+
+    print(f"{len(lessons)} Stunden geladen, {len(current)} besondere, "
+          f"{len(new_items)} neu, {len(reverted)} zurückgenommen.")
+
+    if first_run:
+        summary = "\n\n".join(f"[{v['kind']}] {v['text']}" for v in new_items) or "Gerade keine Änderungen."
+        notify("WebUntis-Wächter läuft ✅", summary)
+    else:
+        for v in sorted(new_items, key=lambda v: v["text"]):
+            icon = "❌" if v["kind"] == "Entfall" else "🔄"
+            notify(f"{icon} {v['kind']}", v["text"])
+        for v in reverted:
+            notify("↩️ Änderung zurückgenommen", f"Findet wieder normal statt:\n{v['text']}")
+
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    STATE_FILE.write_text(json.dumps(current, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
