@@ -200,6 +200,10 @@ def main() -> None:
         notify("WebUntis-Test", "Wenn du das liest, kommen die Nachrichten an. 🎉")
         return
 
+    if not any(os.environ.get(n) for n in ("UNTIS_SERVER", "UNTIS_SCHOOL", "UNTIS_USER", "UNTIS_PASSWORD")):
+        print("Noch keine WebUntis-Secrets eingetragen, nichts zu tun.")
+        return
+
     untis = Untis(env("UNTIS_SERVER"), env("UNTIS_SCHOOL"))
     untis.login(env("UNTIS_USER"), env("UNTIS_PASSWORD"))
     try:
