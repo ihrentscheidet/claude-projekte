@@ -217,12 +217,32 @@ def notify(title: str, message: str) -> None:
             # Die Fehlermeldung enthält die URL mit dem Token, deshalb nicht ausgeben.
             errors.append("Telegram: Senden fehlgeschlagen (Token prüfen).")
 
+    webhook = env("DISCORD_WEBHOOK_URL", required=False)
+    if webhook:
+        text = f"@everyone\n**{title}**\n{message}"
+        if len(text) > 1990:
+            text = text[:1985] + "\n…"
+        try:
+            requests.post(
+                webhook,
+                json={
+                    "content": text,
+                    "username": "WebUntis-Wächter",
+                    "allowed_mentions": {"parse": ["everyone"]},
+                },
+                timeout=30,
+            ).raise_for_status()
+            sent = True
+        except requests.RequestException:
+            # Die Fehlermeldung enthält die Webhook-URL, deshalb nicht ausgeben.
+            errors.append("Discord: Senden fehlgeschlagen (Webhook-URL prüfen).")
+
     for e in errors:
         print(e)
     if not sent:
         if errors:
             raise RuntimeError("Keine Nachricht konnte gesendet werden.")
-        print("Kein Benachrichtigungsweg eingerichtet (NTFY_TOPIC oder TELEGRAM_BOT_TOKEN).")
+        print("Kein Benachrichtigungsweg eingerichtet (NTFY_TOPIC, TELEGRAM_BOT_TOKEN oder DISCORD_WEBHOOK_URL).")
     elif os.environ.get("SHOW_MESSAGES") == "1":
         print(f"--- {title}\n{message}\n")
     else:

@@ -23,6 +23,8 @@ Einzutragen unter **Settings → Secrets and variables → Actions**:
 
 Optional statt ntfy: `TELEGRAM_BOT_TOKEN` (Bot über @BotFather anlegen und dem Bot einmal `/start` schreiben). Die Chat-ID findet das Skript selbst und speichert sie. Alternativ `TELEGRAM_CHAT_ID` setzen.
 
+Oder Discord: `DISCORD_WEBHOOK_URL` (Server → Einstellungen → Integrationen → Webhooks → Webhook-URL kopieren).
+
 ## Testen
 
 **Actions → WebUntis-Wächter → Run workflow**:
