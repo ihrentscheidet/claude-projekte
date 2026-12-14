@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -113,6 +114,9 @@ def changes_in(items: list[dict]) -> list[str]:
     return out
 
 
+EIGENREGIE_WORDS = ("eigenregie", "eigenverantwort", "selbstständig", "selbststaendig", "arbeitsauftrag")
+
+
 def describe(lesson: dict) -> tuple[str, str] | None:
     """Gibt (Art, Beschreibung) zurück, wenn die Stunde besonders ist, sonst None."""
     code = lesson.get("code", "")
@@ -120,7 +124,10 @@ def describe(lesson: dict) -> tuple[str, str] | None:
     teacher_changes = changes_in(lesson.get("te", []))
     room_changes = changes_in(lesson.get("ro", []))
 
-    if code == "cancelled":
+    texts = " ".join(str(lesson.get(k) or "") for k in ("substText", "info", "lstext")).lower()
+    if any(w in texts for w in EIGENREGIE_WORDS) or re.search(r"\beva\b", texts):
+        kind = "Eigenregie"
+    elif code == "cancelled":
         kind = "Entfall"
     elif code == "irregular" or teacher_changes or room_changes:
         kind = "Vertretung" if teacher_changes or code == "irregular" else "Raumänderung"
@@ -163,6 +170,30 @@ def collect(lessons: list[dict]) -> dict[str, dict]:
 # --------------------------------------------------------------------------
 TELEGRAM_CHAT_FILE = STATE_FILE.parent / "telegram_chat.json"
 
+# Profilbild und Titel der Discord-Nachricht je nach Art der Änderung.
+ICONS = {
+    "Entfall": "entfall",
+    "Eigenregie": "eigenregie",
+    "Vertretung": "vertretung",
+    "Raumänderung": "vertretung",
+}
+TITLES = {
+    "Entfall": "❌ Entfall",
+    "Eigenregie": "📝 Arbeiten in Eigenregie",
+    "Vertretung": "🔄 Vertretung",
+    "Raumänderung": "🚪 Raumänderung",
+    "Info": "ℹ️ Info",
+}
+
+
+def icon_url(kind: str | None) -> str | None:
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    name = ICONS.get(kind or "")
+    if not repo or not name:
+        return None
+    branch = os.environ.get("GITHUB_REF_NAME") or "main"
+    return f"https://raw.githubusercontent.com/{repo}/{branch}/webuntis-waechter/icons/{name}.png"
+
 
 def telegram_chat_id(token: str) -> str | None:
     """Chat-ID aus Secret, gespeichertem Stand oder der letzten Nachricht an den Bot."""
@@ -185,7 +216,7 @@ def telegram_chat_id(token: str) -> str | None:
     return None
 
 
-def notify(title: str, message: str) -> None:
+def notify(title: str, message: str, kind: str | None = None) -> None:
     sent = False
     errors = []
     channels = []
@@ -232,6 +263,7 @@ def notify(title: str, message: str) -> None:
                     "content": text,
                     "username": "WebUntis-Wächter",
                     "allowed_mentions": {"parse": ["everyone"]},
+                    **({"avatar_url": icon_url(kind)} if icon_url(kind) else {}),
                 },
                 timeout=30,
             ).raise_for_status()
@@ -291,8 +323,7 @@ def main() -> None:
         notify("WebUntis-Wächter läuft ✅", summary)
     else:
         for v in sorted(new_items, key=lambda v: v["text"]):
-            icon = "❌" if v["kind"] == "Entfall" else "🔄"
-            notify(f"{icon} {v['kind']}", v["text"])
+            notify(TITLES.get(v["kind"], v["kind"]), v["text"], v["kind"])
         for v in reverted:
             notify("↩️ Änderung zurückgenommen", f"Findet wieder normal statt:\n{v['text']}")
 
