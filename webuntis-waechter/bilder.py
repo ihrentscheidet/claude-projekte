@@ -97,21 +97,26 @@ def week_plan(lessons: list[dict], monday: date, timegrid: list[tuple[str, int, 
               highlight: date | None = None) -> bytes:
     """lessons: dicts mit date, start, end (HHMM), subject, teacher, room, kind, note."""
     days = [monday + timedelta(days=i) for i in range(5)]
+    if lessons:
+        first, last = min(l["start"] for l in lessons), max(l["end"] for l in lessons)
+        # nur Stunden des Rasters zeigen, die im belegten Bereich liegen
+        timegrid = [u for u in timegrid if u[2] > first and u[1] < last]
     starts = [s for _, s, _ in timegrid] + [l["start"] for l in lessons]
     ends = [e for _, _, e in timegrid] + [l["end"] for l in lessons]
     if not starts:
         starts, ends = [800], [1300]
     t0, t1 = _minutes(min(starts)), _minutes(max(ends))
 
-    fig = plt.figure(figsize=(10, 2.2 + (t1 - t0) / 60 * 1.35))
-    ax = fig.add_axes([0.08, 0.09, 0.9, 0.76])
+    H = 2.0 + (t1 - t0) / 60 * 1.35
+    fig = plt.figure(figsize=(10, H))
+    ax = fig.add_axes([0.08, 0.75 / H, 0.9, 1 - 2.0 / H])
     ax.set_xlim(0, 5)
     ax.set_ylim(t1 + 2, t0 - 2)
     ax.axis("off")
 
     kw = monday.isocalendar()[1]
-    fig.text(0.08, 0.975, f"Stundenplan KW {kw}", fontsize=17, weight="bold", va="top")
-    fig.text(0.08, 0.948, f"{days[0]:%d.%m.} – {days[-1]:%d.%m.%Y}", fontsize=10.5, color=TEXT2, va="top")
+    fig.text(0.08, 1 - 0.22 / H, f"Stundenplan KW {kw}", fontsize=17, weight="bold", va="top")
+    fig.text(0.08, 1 - 0.55 / H, f"{days[0]:%d.%m.} – {days[-1]:%d.%m.%Y}", fontsize=10.5, color=TEXT2, va="top")
 
     # Kopfzeile und Zeitraster
     for i, d in enumerate(days):
@@ -129,6 +134,9 @@ def week_plan(lessons: list[dict], monday: date, timegrid: list[tuple[str, int, 
         by_day[l["date"]].append(l)
 
     for i, d in enumerate(days):
+        if not by_day.get(d):
+            ax.text(i + 0.5, (t0 + t1) / 2, "frei", ha="center", va="center", fontsize=12,
+                    color=TEXT2, style="italic")
         for l, col, ncol in _columns(by_day.get(d, [])):
             w = 1 / ncol
             x, y = i + col * w + 0.025, _minutes(l["start"]) + 1.2
@@ -167,7 +175,7 @@ def week_plan(lessons: list[dict], monday: date, timegrid: list[tuple[str, int, 
              (GREEN, None, "Vertretung"), (CARD, GREEN_EDGE, "Raum neu")]
     lx = 0.08
     for fill, edge, text in items:
-        lax = fig.add_axes([lx, 0.025, 0.022, 0.022])
+        lax = fig.add_axes([lx, 0.2 / H, 0.022, 0.22 / H])
         lax.axis("off")
         lax.set_xlim(0, 1)
         lax.set_ylim(0, 1)
@@ -176,10 +184,10 @@ def week_plan(lessons: list[dict], monday: date, timegrid: list[tuple[str, int, 
             lax.add_patch(Polygon([(1, 1), (1, 0), (0, 0)], facecolor=GREEN))
         else:
             lax.add_patch(Rectangle((0, 0), 1, 1, facecolor=fill, edgecolor=edge or fill, lw=1.5))
-        fig.text(lx + 0.028, 0.036, text, fontsize=9, color=TEXT2, va="center")
+        fig.text(lx + 0.028, 0.31 / H, text, fontsize=9, color=TEXT2, va="center")
         lx += 0.028 + 0.012 * len(text) + 0.04
 
-    fig.text(0.98, 0.036, f"Stand {datetime.now(ZoneInfo("Europe/Berlin")):%d.%m. %H:%M}", fontsize=8, color=TEXT2,
+    fig.text(0.98, 0.31 / H, f"Stand {datetime.now(ZoneInfo("Europe/Berlin")):%d.%m. %H:%M}", fontsize=8, color=TEXT2,
              va="center", ha="right")
     return _png(fig)
 
@@ -209,7 +217,7 @@ def statistics(lessons: list[dict], since: date, until: date) -> bytes:
 
     fig = plt.figure(figsize=(10, 12.5))
     fig.text(0.06, 0.975, "Ausfall-Statistik", fontsize=19, weight="bold", va="top")
-    fig.text(0.06, 0.95, f"{since:%d.%m.%Y} – {until:%d.%m.%Y} · nur vergangene Stunden",
+    fig.text(0.06, 0.95, f"gesammelt seit {since:%d.%m.%Y} · nur vergangene Stunden",
              fontsize=10.5, color=TEXT2, va="top")
 
     # Kennzahlen
@@ -257,6 +265,8 @@ def statistics(lessons: list[dict], since: date, until: date) -> bytes:
             n = s[1][0] + s[1][1]
             ax.text(n, i, f"  {n} von {s[1][2]}", va="center", fontsize=9, color=TEXT2)
         ax.set_xlim(0, max(a + b for a, b in zip(e, g)) * 1.25)
+        ax.set_ylim(min(-0.5, len(subjects) - 8.5), len(subjects) - 0.5)
+        ax.xaxis.set_major_locator(matplotlib.ticker.MaxNLocator(integer=True))
         ax.xaxis.grid(True, color=GRID, lw=0.6)
         ax.set_axisbelow(True)
         ax.tick_params(axis="y", labelsize=10, labelcolor=TEXT)
@@ -285,6 +295,7 @@ def statistics(lessons: list[dict], since: date, until: date) -> bytes:
         ax2.set_axisbelow(True)
         ax2.set_ylim(0, max(1, max(a + b for a, b in zip(e, g))) * 1.15)
         ax2.yaxis.set_major_locator(matplotlib.ticker.MaxNLocator(integer=True))
+        ax2.set_xlim(-0.6, max(len(weeks), 10) - 0.4)
         legend(ax2)
     style(ax2)
 

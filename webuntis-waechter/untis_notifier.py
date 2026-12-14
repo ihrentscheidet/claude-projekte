@@ -343,7 +343,7 @@ def send_image(text: str, png: bytes, filename: str) -> None:
 def subject_name(lesson: dict) -> str:
     su = lesson.get("su") or [{}]
     long, short = su[0].get("longname") or "", su[0].get("name") or ""
-    name = long if long and len(long) <= 12 else short or long
+    name = long if long and len(long) <= 16 else short or long
     return name or lesson.get("lstext") or "Stunde"
 
 
@@ -364,6 +364,34 @@ def plan_item(lesson: dict) -> dict:
     }
 
 
+HISTORY_FILE = STATE_FILE.parent / "history.json"
+
+
+def update_history(lessons: list[dict], start: date, end: date) -> dict:
+    """Merkt sich jede Stunde. Die Schule gibt alte Pläne nicht heraus, daher sammeln wir selbst.
+
+    Stunden, die schon vorbei sind, bleiben wie zuletzt gesehen. Künftige Stunden im
+    abgefragten Zeitraum, die es nicht mehr gibt, werden entfernt.
+    """
+    history = json.loads(HISTORY_FILE.read_text(encoding="utf-8")) if HISTORY_FILE.exists() else {}
+    now_int = int(datetime.now(TZ).strftime("%Y%m%d%H%M"))
+    seen = set()
+    for l in lessons:
+        key = f"{l['date']}-{l['startTime']}-{l.get('id')}"
+        seen.add(key)
+        if key in history and history[key]["d"] * 10000 + history[key]["e"] <= now_int:
+            continue  # vorbei: nicht mehr ändern
+        history[key] = {"d": l["date"], "s": l["startTime"], "e": l["endTime"],
+                        "su": subject_name(l), "k": kind_of(l) or ""}
+    s_int, e_int = int(start.strftime("%Y%m%d")), int(end.strftime("%Y%m%d"))
+    for key in [k for k, v in history.items() if k not in seen and s_int <= v["d"] <= e_int
+                and v["d"] * 10000 + v["e"] > now_int]:
+        del history[key]
+    HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    HISTORY_FILE.write_text(json.dumps(history, ensure_ascii=False), encoding="utf-8")
+    return history
+
+
 def send_plan(untis: "Untis") -> None:
     import bilder
 
@@ -379,6 +407,7 @@ def send_plan(untis: "Untis") -> None:
         nxt += timedelta(days=1)
 
     lessons = untis.timetable(monday, monday + timedelta(days=4))
+    update_history(lessons, monday, monday + timedelta(days=4))
     items = [plan_item(l) for l in lessons]
     png = bilder.week_plan(items, monday, untis.timegrid(), highlight=nxt)
     changes = sum(1 for i in items if i["kind"])
@@ -393,27 +422,25 @@ def send_stats(untis: "Untis") -> None:
 
     now = datetime.now(TZ)
     today = now.date()
-    start = untis.schoolyear_start() or today - timedelta(days=120)
-    lessons, chunk = [], start
-    while chunk < today:
-        end = min(chunk + timedelta(days=27), today)
-        try:
-            lessons += untis.timetable(chunk, end)
-        except (RuntimeError, requests.RequestException) as e:
-            print(f"Zeitraum ab {chunk} übersprungen: {e}")
-        chunk = end + timedelta(days=1)
+    # Was die Schule noch herausgibt, in den Verlauf übernehmen.
+    week_start = today - timedelta(days=today.weekday())
+    try:
+        history = update_history(untis.timetable(week_start, today), week_start, today)
+    except (RuntimeError, requests.RequestException) as e:
+        print(f"Aktuelle Woche nicht abrufbar: {e}")
+        history = json.loads(HISTORY_FILE.read_text(encoding="utf-8")) if HISTORY_FILE.exists() else {}
 
     now_int = int(now.strftime("%Y%m%d%H%M"))
-    past = [l for l in lessons if l["date"] * 10000 + l["endTime"] <= now_int]
-    items = [plan_item(l) for l in past]
+    items = [{"date": datetime.strptime(str(v["d"]), "%Y%m%d").date(), "subject": v["su"],
+              "kind": v["k"] or None}
+             for v in history.values() if v["d"] * 10000 + v["e"] <= now_int]
     if not items:
-        print("Keine vergangenen Stunden gefunden.")
+        print("Noch keine vergangenen Stunden gesammelt.")
         return
     since = min(i["date"] for i in items)
     until = max(i["date"] for i in items)
     png = bilder.statistics(items, since, until)
 
-    week_start = today - timedelta(days=today.weekday())
     this_week = [i for i in items if i["date"] >= week_start and i["kind"] in ("Entfall", "Eigenregie")]
     total_out = sum(1 for i in items if i["kind"] in ("Entfall", "Eigenregie"))
     text = (f"📊 **Ausfall-Statistik** · diese Woche {len(this_week)} ausgefallen, "
@@ -461,6 +488,7 @@ def main() -> None:
         lessons = untis.timetable(today, today + timedelta(days=DAYS_AHEAD))
     finally:
         untis.logout()
+    update_history(lessons, today, today + timedelta(days=DAYS_AHEAD))
 
     current = collect(lessons)
     first_run = not STATE_FILE.exists()
