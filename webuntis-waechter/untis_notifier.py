@@ -188,6 +188,7 @@ def telegram_chat_id(token: str) -> str | None:
 def notify(title: str, message: str) -> None:
     sent = False
     errors = []
+    channels = []
 
     topic = env("NTFY_TOPIC", required=False)
     if topic:
@@ -199,6 +200,7 @@ def notify(title: str, message: str) -> None:
                 timeout=30,
             ).raise_for_status()
             sent = True
+            channels.append("ntfy")
         except requests.RequestException as e:
             errors.append(f"ntfy: {e}")
 
@@ -213,6 +215,7 @@ def notify(title: str, message: str) -> None:
                     timeout=30,
                 ).raise_for_status()
                 sent = True
+                channels.append("Telegram")
         except requests.RequestException:
             # Die Fehlermeldung enthält die URL mit dem Token, deshalb nicht ausgeben.
             errors.append("Telegram: Senden fehlgeschlagen (Token prüfen).")
@@ -233,6 +236,7 @@ def notify(title: str, message: str) -> None:
                 timeout=30,
             ).raise_for_status()
             sent = True
+            channels.append("Discord")
         except requests.RequestException:
             # Die Fehlermeldung enthält die Webhook-URL, deshalb nicht ausgeben.
             errors.append("Discord: Senden fehlgeschlagen (Webhook-URL prüfen).")
@@ -247,7 +251,7 @@ def notify(title: str, message: str) -> None:
         print(f"--- {title}\n{message}\n")
     else:
         # Logs können öffentlich sein: keinen Stundenplan-Inhalt ausgeben.
-        print("Nachricht gesendet.")
+        print(f"Nachricht gesendet über: {', '.join(channels)}.")
 
 
 # --------------------------------------------------------------------------
