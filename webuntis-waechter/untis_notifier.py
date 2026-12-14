@@ -291,7 +291,16 @@ def notify(title: str, message: str, kind: str | None = None) -> None:
 # --------------------------------------------------------------------------
 def main() -> None:
     if "--test" in sys.argv:
-        notify("WebUntis-Test", "Wenn du das liest, kommen die Nachrichten an. 🎉")
+        # Eine Beispielnachricht für jede Art, damit man alle Profilbilder sieht.
+        examples = [
+            ("Entfall", "TEST: Mo 01.01. 08:00–08:45: Mathe"),
+            ("Eigenregie", "TEST: Mo 01.01. 09:50–10:35: Deutsch\nArb. in Eigenregie"),
+            ("Vertretung", "TEST: Mo 01.01. 11:40–12:25: Englisch\nLehrer: MÜL → SCH"),
+            ("Raumänderung", "TEST: Mo 01.01. 13:30–14:15: Bio\nRaum: A12 → B3"),
+        ]
+        for kind, text in examples:
+            notify(TITLES[kind], text, kind)
+        notify("↩️ Änderung zurückgenommen", "TEST: Findet wieder normal statt:\nMo 01.01. 08:00–08:45: Mathe")
         return
 
     if not any(os.environ.get(n) for n in ("UNTIS_SERVER", "UNTIS_SCHOOL", "UNTIS_USER", "UNTIS_PASSWORD")):
