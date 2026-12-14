@@ -392,9 +392,18 @@ def update_history(lessons: list[dict], start: date, end: date) -> dict:
     return history
 
 
-def send_plan(untis: "Untis") -> None:
-    import bilder
+def render(name: str, *args) -> bytes:
+    """Schickes Design per Chrome, sonst die einfache Version mit matplotlib."""
+    try:
+        import design
+        return getattr(design, name)(*args)
+    except Exception as e:  # noqa: BLE001 - Bild soll trotzdem kommen
+        print(f"Design-Bild fehlgeschlagen ({type(e).__name__}), nehme einfache Version.")
+        import bilder
+        return getattr(bilder, name)(*args)
 
+
+def send_plan(untis: "Untis") -> None:
     now = datetime.now(TZ)
     today = now.date()
     # Ab Freitagnachmittag und am Wochenende kommt die nächste Woche.
@@ -409,7 +418,7 @@ def send_plan(untis: "Untis") -> None:
     lessons = untis.timetable(monday, monday + timedelta(days=4))
     update_history(lessons, monday, monday + timedelta(days=4))
     items = [plan_item(l) for l in lessons]
-    png = bilder.week_plan(items, monday, untis.timegrid(), highlight=nxt)
+    png = render("week_plan", items, monday, untis.timegrid(), nxt)
     changes = sum(1 for i in items if i["kind"])
     text = f"📅 **Stundenplan KW {monday.isocalendar()[1]}**"
     text += f" · {changes} Änderung{'en' if changes != 1 else ''}" if changes else " · keine Änderungen"
@@ -418,8 +427,6 @@ def send_plan(untis: "Untis") -> None:
 
 
 def send_stats(untis: "Untis") -> None:
-    import bilder
-
     now = datetime.now(TZ)
     today = now.date()
     # Was die Schule noch herausgibt, in den Verlauf übernehmen.
@@ -439,7 +446,7 @@ def send_stats(untis: "Untis") -> None:
         return
     since = min(i["date"] for i in items)
     until = max(i["date"] for i in items)
-    png = bilder.statistics(items, since, until)
+    png = render("statistics", items, since, until)
 
     this_week = [i for i in items if i["date"] >= week_start and i["kind"] in ("Entfall", "Eigenregie")]
     total_out = sum(1 for i in items if i["kind"] in ("Entfall", "Eigenregie"))

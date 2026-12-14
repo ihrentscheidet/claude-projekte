@@ -44,7 +44,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - run: pip install requests matplotlib
+      - run: pip install requests matplotlib playwright
 
       - name: Letzten Stand laden
         uses: actions/cache/restore@v4
