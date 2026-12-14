@@ -186,6 +186,14 @@ TITLES = {
 }
 
 
+USERNAMES = {
+    "Entfall": "Entfall",
+    "Eigenregie": "Arbeiten in Eigenregie",
+    "Vertretung": "Vertretung",
+    "Raumänderung": "Raumänderung",
+}
+
+
 def icon_url(kind: str | None) -> str | None:
     repo = os.environ.get("GITHUB_REPOSITORY")
     name = ICONS.get(kind or "")
@@ -261,7 +269,9 @@ def notify(title: str, message: str, kind: str | None = None) -> None:
                 webhook,
                 json={
                     "content": text,
-                    "username": "WebUntis-Wächter",
+                    # Eigener Name je Art, sonst fasst Discord die Nachrichten
+                    # zusammen und zeigt nur das erste Profilbild.
+                    "username": USERNAMES.get(kind or "", "WebUntis-Wächter"),
                     "allowed_mentions": {"parse": ["everyone"]},
                     **({"avatar_url": icon_url(kind)} if icon_url(kind) else {}),
                 },
