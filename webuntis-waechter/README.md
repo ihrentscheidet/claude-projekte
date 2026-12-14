@@ -28,8 +28,17 @@ Oder Discord: `DISCORD_WEBHOOK_URL` (Server → Einstellungen → Integrationen 
 ## Testen
 
 **Actions → WebUntis-Wächter → Run workflow**:
-- mit Haken bei „Nur Testnachricht schicken“: nur eine Testnachricht,
-- ohne Haken: echter Lauf. Der erste Lauf schickt „WebUntis-Wächter läuft ✅“ mit allen aktuellen Änderungen. Danach kommen nur noch neue Änderungen.
+- `test`: eine Beispielnachricht für jede Art,
+- `pruefen`: echter Lauf. Der erste Lauf schickt „WebUntis-Wächter läuft ✅“ mit allen aktuellen Änderungen. Danach kommen nur noch neue Änderungen.
+
+## Bilder in Discord
+
+- **Stundenplan-Bild**: So–Do um 18 Uhr (Sommerzeit 19 Uhr) der Wochenplan mit markierten Änderungen.
+- **Ausfall-Statistik**: freitags um 15 Uhr (Sommerzeit 16 Uhr) mit Kennzahlen, Ausfällen nach Fach und pro Woche.
+
+Die Schule gibt nur die aktuelle Woche heraus. Deshalb merkt sich jeder Lauf alle Stunden (`state/history.json` im Actions-Cache), und die Statistik wächst mit der Zeit.
+
+Von Hand: **Actions → WebUntis-Wächter → Run workflow** und bei „Was soll passieren?“ `plan` oder `statistik` wählen.
 
 ## Fehler
 
