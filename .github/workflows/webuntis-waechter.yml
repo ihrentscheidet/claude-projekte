@@ -6,12 +6,21 @@ on:
     # sonntags stündlich am Nachmittag/Abend (für Änderungen am Montag).
     - cron: "*/15 4-19 * * 1-5"
     - cron: "0 14-20 * * 0"
+    # Stundenplan-Bild: So–Do um 18 Uhr (Winterzeit) bzw. 19 Uhr (Sommerzeit).
+    - cron: "0 17 * * 0-4"
+    # Ausfall-Statistik: freitags um 15 bzw. 16 Uhr.
+    - cron: "0 14 * * 5"
   workflow_dispatch:
     inputs:
-      test:
-        description: "Nur Testnachricht schicken"
-        type: boolean
-        default: false
+      aktion:
+        description: "Was soll passieren?"
+        type: choice
+        default: pruefen
+        options:
+          - pruefen
+          - test
+          - plan
+          - statistik
 
 permissions:
   contents: read
@@ -35,7 +44,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - run: pip install requests
+      - run: pip install requests matplotlib
 
       - name: Letzten Stand laden
         uses: actions/cache/restore@v4
@@ -43,6 +52,25 @@ jobs:
           path: webuntis-waechter/state
           key: untis-state-${{ github.run_id }}
           restore-keys: untis-state-
+
+      - name: Aktion bestimmen
+        id: mode
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          AKTION: ${{ inputs.aktion }}
+        run: |
+          case "$SCHEDULE" in
+            "0 17 * * 0-4") arg="--plan" ;;
+            "0 14 * * 5") arg="--stats" ;;
+            *)
+              case "$AKTION" in
+                test) arg="--test" ;;
+                plan) arg="--plan" ;;
+                statistik) arg="--stats" ;;
+                *) arg="" ;;
+              esac ;;
+          esac
+          echo "arg=$arg" >> "$GITHUB_OUTPUT"
 
       - name: Stundenplan prüfen
         env:
@@ -54,7 +82,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-        run: python untis_notifier.py ${{ inputs.test && '--test' || '' }}
+        run: python untis_notifier.py ${{ steps.mode.outputs.arg }}
 
       - name: Neuen Stand speichern
         if: success()

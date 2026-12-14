@@ -97,6 +97,25 @@ class Untis:
                 last_error = e
         raise RuntimeError(f"Stundenplan nicht abrufbar: {last_error}")
 
+    def timegrid(self) -> list[tuple[str, int, int]]:
+        """Stundenraster eines Montags: [(Name, Start, Ende)], leer wenn nicht abrufbar."""
+        try:
+            days = self.call("getTimegridUnits")
+        except (RuntimeError, requests.RequestException):
+            return []
+        for day in days:
+            if day.get("day") == 2 and day.get("timeUnits"):
+                return [(u.get("name") or str(i + 1), u["startTime"], u["endTime"])
+                        for i, u in enumerate(day["timeUnits"])]
+        return []
+
+    def schoolyear_start(self) -> date | None:
+        try:
+            year = self.call("getCurrentSchoolyear")
+            return datetime.strptime(str(year["startDate"]), "%Y%m%d").date()
+        except (RuntimeError, requests.RequestException, KeyError, TypeError, ValueError):
+            return None
+
 
 # --------------------------------------------------------------------------
 # Änderungen erkennen
@@ -296,6 +315,113 @@ def notify(title: str, message: str, kind: str | None = None) -> None:
         print(f"Nachricht gesendet über: {', '.join(channels)}.")
 
 
+def send_image(text: str, png: bytes, filename: str) -> None:
+    """Schickt ein Bild an Discord (andere Wege können keine Bilder)."""
+    webhook = env("DISCORD_WEBHOOK_URL", required=False)
+    if not webhook:
+        print("Bilder gehen nur an Discord: DISCORD_WEBHOOK_URL fehlt.")
+        return
+    payload = {"content": text, "username": "Stundenplan", "allowed_mentions": {"parse": []}}
+    try:
+        resp = requests.post(
+            webhook,
+            params={"wait": "true"},
+            data={"payload_json": json.dumps(payload)},
+            files={"files[0]": (filename, png, "image/png")},
+            timeout=60,
+        )
+        resp.raise_for_status()
+    except requests.RequestException:
+        # Die Fehlermeldung enthält die Webhook-URL, deshalb nicht ausgeben.
+        raise RuntimeError("Discord: Bild senden fehlgeschlagen (Webhook-URL prüfen).") from None
+    print(f"Bild gesendet: {filename} (Nachricht {resp.json().get('id')})")
+
+
+# --------------------------------------------------------------------------
+# Stundenplan-Bild und Statistik
+# --------------------------------------------------------------------------
+def subject_name(lesson: dict) -> str:
+    su = lesson.get("su") or [{}]
+    long, short = su[0].get("longname") or "", su[0].get("name") or ""
+    name = long if long and len(long) <= 12 else short or long
+    return name or lesson.get("lstext") or "Stunde"
+
+
+def kind_of(lesson: dict) -> str | None:
+    info = describe(lesson)
+    return info[0] if info and info[0] != "Info" else None
+
+
+def plan_item(lesson: dict) -> dict:
+    return {
+        "date": datetime.strptime(str(lesson["date"]), "%Y%m%d").date(),
+        "start": lesson["startTime"],
+        "end": lesson["endTime"],
+        "subject": subject_name(lesson),
+        "teacher": names(lesson.get("te", [])),
+        "room": names(lesson.get("ro", [])),
+        "kind": kind_of(lesson),
+    }
+
+
+def send_plan(untis: "Untis") -> None:
+    import bilder
+
+    now = datetime.now(TZ)
+    today = now.date()
+    # Ab Freitagnachmittag und am Wochenende kommt die nächste Woche.
+    if today.weekday() >= 5 or (today.weekday() == 4 and now.hour >= 14):
+        monday = today + timedelta(days=7 - today.weekday())
+    else:
+        monday = today - timedelta(days=today.weekday())
+    nxt = today + timedelta(days=1)
+    while nxt.weekday() >= 5:
+        nxt += timedelta(days=1)
+
+    lessons = untis.timetable(monday, monday + timedelta(days=4))
+    items = [plan_item(l) for l in lessons]
+    png = bilder.week_plan(items, monday, untis.timegrid(), highlight=nxt)
+    changes = sum(1 for i in items if i["kind"])
+    text = f"📅 **Stundenplan KW {monday.isocalendar()[1]}**"
+    text += f" · {changes} Änderung{'en' if changes != 1 else ''}" if changes else " · keine Änderungen"
+    print(f"{len(items)} Stunden im Plan.")
+    send_image(text, png, "stundenplan.png")
+
+
+def send_stats(untis: "Untis") -> None:
+    import bilder
+
+    now = datetime.now(TZ)
+    today = now.date()
+    start = untis.schoolyear_start() or today - timedelta(days=120)
+    lessons, chunk = [], start
+    while chunk < today:
+        end = min(chunk + timedelta(days=27), today)
+        try:
+            lessons += untis.timetable(chunk, end)
+        except (RuntimeError, requests.RequestException) as e:
+            print(f"Zeitraum ab {chunk} übersprungen: {e}")
+        chunk = end + timedelta(days=1)
+
+    now_int = int(now.strftime("%Y%m%d%H%M"))
+    past = [l for l in lessons if l["date"] * 10000 + l["endTime"] <= now_int]
+    items = [plan_item(l) for l in past]
+    if not items:
+        print("Keine vergangenen Stunden gefunden.")
+        return
+    since = min(i["date"] for i in items)
+    until = max(i["date"] for i in items)
+    png = bilder.statistics(items, since, until)
+
+    week_start = today - timedelta(days=today.weekday())
+    this_week = [i for i in items if i["date"] >= week_start and i["kind"] in ("Entfall", "Eigenregie")]
+    total_out = sum(1 for i in items if i["kind"] in ("Entfall", "Eigenregie"))
+    text = (f"📊 **Ausfall-Statistik** · diese Woche {len(this_week)} ausgefallen, "
+            f"seit {since:%d.%m.} insgesamt {total_out} von {len(items)} Stunden")
+    print(f"{len(items)} vergangene Stunden ausgewertet.")
+    send_image(text, png, "statistik.png")
+
+
 # --------------------------------------------------------------------------
 # Hauptprogramm
 # --------------------------------------------------------------------------
@@ -319,6 +445,17 @@ def main() -> None:
 
     untis = Untis(env("UNTIS_SERVER"), env("UNTIS_SCHOOL"))
     untis.login(env("UNTIS_USER"), env("UNTIS_PASSWORD"))
+
+    if "--plan" in sys.argv or "--stats" in sys.argv:
+        try:
+            if "--plan" in sys.argv:
+                send_plan(untis)
+            if "--stats" in sys.argv:
+                send_stats(untis)
+        finally:
+            untis.logout()
+        return
+
     try:
         today = datetime.now(TZ).date()
         lessons = untis.timetable(today, today + timedelta(days=DAYS_AHEAD))
